@@ -378,9 +378,20 @@ function renderPts() {
   F.points.sort((a, b) => a.km - b.km).forEach((p, i) => {
     const row = document.createElement("div");
     row.className = "pt";
-    row.innerHTML = `<input aria-label="Nom du point" id="pn${i}"><button type="button" aria-label="Supprimer ce point" title="Supprimer">✕</button><input class="km" type="number" step="0.1" min="0" aria-label="Kilomètre" id="pk${i}"><select aria-label="Type" id="pt${i}">${TYPES.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select>`;
-    const [n, del, k, t] = row.children;
+    row.innerHTML = `<input aria-label="Nom du point" id="pn${i}"><button type="button" aria-label="Supprimer ce point" title="Supprimer">✕</button><input class="km" type="number" step="0.1" min="0" aria-label="Kilomètre" id="pk${i}"><select aria-label="Type" id="pt${i}">${TYPES.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select><label class="chk" title="Point de chronométrage"><input type="checkbox" id="pc${i}">Chrono</label><input class="gpsin" aria-label="Coordonnées GPS (latitude, longitude)" title="Laisse vide pour prendre la position sur la trace" id="pg${i}">`;
+    const [n, del, k, t, chl, g] = row.children, ch = chl.firstChild;
     n.value = p.name; k.value = p.km; t.value = p.type;
+    ch.checked = !!p.chrono;
+    ch.onchange = () => { p.chrono = ch.checked; recompute(); };
+    g._pt = p;
+    g.value = Number.isFinite(p.lat) && Number.isFinite(p.lon) ? fmtGps(p) : "";
+    g.onchange = () => {
+      const v = g.value.trim();
+      if (!v) { delete p.lat; delete p.lon; recompute(); return; }
+      const c = parseGps(v);
+      if (!c) { toast("Coordonnées non reconnues : écris par exemple « 45.48712, 6.53120 » (latitude, longitude)."); g.value = Number.isFinite(p.lat) ? fmtGps(p) : ""; return; }
+      p.lat = +c.lat.toFixed(6); p.lon = +c.lon.toFixed(6); g.value = fmtGps(p); recompute();
+    };
     n.oninput = () => { p.name = n.value; recompute(); };
     k.onchange = () => { p.km = Math.max(0, +k.value || 0); delete p.raw; renderPts(); recompute(); };
     t.onchange = () => { p.type = t.value; recompute(); };
@@ -388,6 +399,7 @@ function renderPts() {
     box.appendChild(row);
   });
   if (!F.points.length) box.innerHTML = `<p class="hint">Aucun point intermédiaire. Le tableau contient seulement le départ et l'arrivée.</p>`;
+  refreshGpsHints();
 }
 function applyPaste() {
   const F = curF();
@@ -424,6 +436,7 @@ async function recomputeNow() {
   if (my !== seq) return;
   S = ctx;
   renderAll();
+  refreshGpsHints();
   saveWork();
 }
 
@@ -499,7 +512,50 @@ function rowsOut(ctx) {
     };
     if (fem) { o.fem = clock(r.fem, md); o.femE = dur((r.fem - res.start) / 3.6e6); }
     o.bh = r.bhMs ? clock(r.bhMs, md) : "";
+    o.gps = fmtGps(ptGps(ctx, i));
+    o.chrono = isChrono(ctx, i) ? "Oui" : "";
     return o;
+  });
+}
+
+/* ---------- Coordonnées GPS et points de chronométrage ---------- */
+// position sur la trace au km donné (interpolée)
+function gpsAt(c, km) {
+  if (!c || !c.lat || !c.lat.length || !c.km || !c.km.length) return null;
+  const a = c.km, n = a.length - 1;
+  if (!(km > a[0])) return { lat: c.lat[0], lon: c.lon[0] };
+  if (km >= a[n]) return { lat: c.lat[n], lon: c.lon[n] };
+  let lo = 0, hi = n;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (a[m] <= km) lo = m; else hi = m; }
+  const t = a[hi] > a[lo] ? (km - a[lo]) / (a[hi] - a[lo]) : 0;
+  return { lat: c.lat[lo] + t * (c.lat[hi] - c.lat[lo]), lon: c.lon[lo] + t * (c.lon[hi] - c.lon[lo]) };
+}
+// coordonnées d'une ligne du tableau : saisie manuelle si elle existe, sinon position sur la trace
+function ptGps(ctx, i) {
+  const rows = ctx.res.rows, r = rows[i], p = r.pt;
+  if (i > 0 && i < rows.length - 1 && p && Number.isFinite(p.lat) && Number.isFinite(p.lon)) return { lat: p.lat, lon: p.lon, manual: true };
+  return gpsAt(ctx.course, r.km);
+}
+// départ et arrivée chronométrés par défaut ; les autres points seulement si la case est cochée
+function isChrono(ctx, i) {
+  const rows = ctx.res.rows, F = ctx.F;
+  if (i === 0) return F.chronoD !== false;
+  if (i === rows.length - 1) return F.chronoA !== false;
+  return !!(rows[i].pt && rows[i].pt.chrono);
+}
+function fmtGps(g) { return g && Number.isFinite(g.lat) && Number.isFinite(g.lon) ? `${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}` : ""; }
+// accepte « 45.12345, 6.54321 », « 45,12345 6,54321 », « 45.1;6.5 »
+function parseGps(s) {
+  const m = String(s || "").match(/-?\d+(?:[.,]\d+)?/g);
+  if (!m || m.length !== 2) return null;
+  const [lat, lon] = m.map((x) => +x.replace(",", "."));
+  return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : null;
+}
+function refreshGpsHints() {
+  const F = curF();
+  document.querySelectorAll("#pts .gpsin").forEach((inp) => {
+    const g = S && S.F === F && inp._pt ? gpsAt(S.course, inp._pt.km) : null;
+    inp.placeholder = g ? "GPS auto : " + fmtGps(g) : "GPS : lat, lon";
   });
 }
 function fmtTitle(F) { const ev = (EV.name || "").trim() || "Course sans nom", l = (F.label || "").trim(); return l ? `${ev} - ${l}` : ev; }
@@ -523,20 +579,26 @@ function renderAll() {
   ].map(([l, v, k, note]) => `<div class="stat ${k || ""}"><span>${l}</span><b>${v}</b>${note ? `<small>${note}</small>` : ""}</div>`).join("");
 
   const R = rowsOut(S);
+  const gpsCells = (i, name) => {
+    const g = ptGps(S, i), ch = isChrono(S, i);
+    const gc = g ? `<a href="#" class="gpslink" data-lat="${g.lat.toFixed(6)}" data-lon="${g.lon.toFixed(6)}" title="${g.manual ? "Coordonnées saisies" : "Position sur la trace"} · ouvrir la carte">${fmtGps(g)}</a>` : "—";
+    const cc = VIEWER ? (ch ? "✓" : "") : `<input type="checkbox" class="chrin" data-row="${i}"${ch ? " checked" : ""} aria-label="Point de chronométrage ${esc(name)}">`;
+    return `<td class="l num gps">${gc}</td><td class="chrcell">${cc}</td>`;
+  };
   // vitesse moyenne (km/h) sur une distance parcourue en un temps donné (ms)
   const spd = (km, ms) => (ms > 0 && km > 0 ? (km / (ms / 3.6e6)).toFixed(1) : "");
   const secSpd = (i, k) => (i ? spd(res.rows[i].dkm, res.rows[i][k] - res.rows[i - 1][k]) : "");
   const totKm = res.rows[res.rows.length - 1].km;
-  let h = `<thead><tr><th colspan="4"></th><th colspan="3" class="grp">Section</th><th colspan="2" class="grp">Cumul</th><th class="grp g-lead" colspan="3">Tête de course</th>${fem ? `<th class="grp g-fem" colspan="3">1re femme</th>` : ""}<th class="grp g-last" colspan="3">Dernier coureur</th><th class="grp g-bh">BH</th></tr>
-  <tr><th class="l">N°</th><th class="l">Point</th><th>Alt.</th><th>Km</th><th>Km</th><th>D+</th><th>D-</th><th>D+</th><th>D-</th><th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th>${fem ? `<th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th>` : ""}<th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th><th>Saisie</th></tr></thead><tbody>`;
+  let h = `<thead><tr><th colspan="4"></th><th colspan="3" class="grp">Section</th><th colspan="2" class="grp">Cumul</th><th class="grp g-lead" colspan="3">Tête de course</th>${fem ? `<th class="grp g-fem" colspan="3">1re femme</th>` : ""}<th class="grp g-last" colspan="3">Dernier coureur</th><th class="grp g-bh">BH</th><th class="grp" colspan="2">Pointage</th></tr>
+  <tr><th class="l">N°</th><th class="l">Point</th><th>Alt.</th><th>Km</th><th>Km</th><th>D+</th><th>D-</th><th>D+</th><th>D-</th><th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th>${fem ? `<th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th>` : ""}<th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th><th>Saisie</th><th class="l" title="Latitude, longitude (clic : ouvrir la carte)">GPS</th><th title="Point de chronométrage">Chrono</th></tr></thead><tbody>`;
   R.forEach((o, i) => {
     const r = res.rows[i];
     const tag = o.type ? ` <span class="tag ${r.type}">${o.type}</span>` : "";
     h += `<tr class="${i === R.length - 1 ? "end" : ""}"><td class="l num">${o.n}</td><td class="l name">${esc(o.name)}${tag}</td><td class="num">${o.alt}</td><td class="num">${o.km}</td><td class="num">${o.dkm}</td><td class="num">${o.dup}</td><td class="num">${o.ddown}</td><td class="num">${o.up}</td><td class="num">${o.down}</td>
-    <td class="lead">${o.lead}</td><td class="num">${o.leadE}</td><td class="num">${secSpd(i, "lead")}</td>${fem ? `<td class="fem">${o.fem}</td><td class="num">${o.femE}</td><td class="num">${secSpd(i, "fem")}</td>` : ""}<td class="last${r.bind ? " bind" : ""}" title="${r.bind ? "Recalé sur la barrière horaire" : ""}">${o.last}</td><td class="num">${o.lastE}</td><td class="num">${secSpd(i, "last")}</td><td class="bhcell">${i ? `<input ${VIEWER ? "readonly tabindex=\"-1\" " : ""}class="bhin${r.bhBad ? " bad" : ""}${r.bhEarly ? " early" : ""}" data-row="${i}" value="${esc(r.bhBad ? r.bhTxt : o.bh)}" placeholder="—" aria-label="Barrière horaire ${esc(o.name)}" title="${r.bhEarly ? "Cette barrière tombe avant le passage de la tête" : ""}">` : ""}</td></tr>`;
+    <td class="lead">${o.lead}</td><td class="num">${o.leadE}</td><td class="num">${secSpd(i, "lead")}</td>${fem ? `<td class="fem">${o.fem}</td><td class="num">${o.femE}</td><td class="num">${secSpd(i, "fem")}</td>` : ""}<td class="last${r.bind ? " bind" : ""}" title="${r.bind ? "Recalé sur la barrière horaire" : ""}">${o.last}</td><td class="num">${o.lastE}</td><td class="num">${secSpd(i, "last")}</td><td class="bhcell">${i ? `<input ${VIEWER ? "readonly tabindex=\"-1\" " : ""}class="bhin${r.bhBad ? " bad" : ""}${r.bhEarly ? " early" : ""}" data-row="${i}" value="${esc(r.bhBad ? r.bhTxt : o.bh)}" placeholder="—" aria-label="Barrière horaire ${esc(o.name)}" title="${r.bhEarly ? "Cette barrière tombe avant le passage de la tête" : ""}">` : ""}</td>${gpsCells(i, o.name)}</tr>`;
   });
   const gl = (cls, H) => `<td class="${cls}">Moyenne</td><td class="num">${dur(H)}</td><td class="num"><b>${spd(totKm, H * 3.6e6)}</b></td>`;
-  h += `</tbody><tfoot><tr class="avg"><td class="l" colspan="9">Vitesse moyenne globale (km/h)</td>${gl("lead", res.leadH)}${fem ? gl("fem", res.femH) : ""}${gl("last", res.lastH)}<td></td></tr></tfoot>`;
+  h += `</tbody><tfoot><tr class="avg"><td class="l" colspan="9">Vitesse moyenne globale (km/h)</td>${gl("lead", res.leadH)}${fem ? gl("fem", res.femH) : ""}${gl("last", res.lastH)}<td></td><td colspan="2"></td></tr></tfoot>`;
   $("tbl").innerHTML = h;
   drawProfile($("prof"), S);
 }
@@ -626,6 +688,7 @@ function exportCols(ctx) {
   if (fem) cols.push(["1re femme", "fem"], ["Tps femme", "femE"]);
   cols.push(["Dernier", "last"], ["Tps dernier", "lastE"]);
   if (bh) cols.push(["BH", "bh"]);
+  cols.push(["GPS", "gps"], ["Chrono", "chrono"]);
   return cols;
 }
 function profilePNG(ctx) {
@@ -822,6 +885,23 @@ $("tbl").addEventListener("change", (e) => {
     if (S.res.bhErrors.length) toast("Format de barrière non reconnu : écris par exemple « ven. 21:15 » ou « 21:15 ».");
     else if (S.res.rows.some((x) => x.bhEarly)) toast("Une barrière tombe avant le passage prévu de la tête : vérifie le jour.");
   });
+});
+$("tbl").addEventListener("change", (e) => {
+  const c = e.target.closest(".chrin");
+  if (!c || !S || VIEWER) return;
+  const i = +c.dataset.row, F = curF(), n = S.res.rows.length;
+  if (i === 0) F.chronoD = c.checked;
+  else if (i === n - 1) F.chronoA = c.checked;
+  else if (S.res.rows[i] && S.res.rows[i].pt) S.res.rows[i].pt.chrono = c.checked;
+  renderPts(); saveWork();
+});
+$("tbl").addEventListener("click", (e) => {
+  const a = e.target.closest(".gpslink");
+  if (!a) return;
+  e.preventDefault();
+  const lat = a.dataset.lat, lon = a.dataset.lon;
+  const url = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=16/${lat}/${lon}`;
+  if (window.tempo && window.tempo.openExternal) window.tempo.openExternal(url); else window.open(url, "_blank", "noopener");
 });
 $("tbl").addEventListener("keydown", (e) => { if (e.target.classList.contains("bhin") && e.key === "Enter") e.target.blur(); });
 $("prof").addEventListener("click", (e) => {
