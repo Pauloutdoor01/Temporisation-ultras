@@ -1534,7 +1534,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if
 /* ---------- Espace prestataire chronométrage ----------
    EV.chronoPlan = { clé du point : { mat, elec, net, acces, note } } ; absent sur les anciens événements. */
 const CH_MAT = [["", "—"], ["tapis", "Tapis"], ["auto", "Automatique"], ["raquette", "Raquette"]];
-const CH_ELEC = [["", "—"], ["oui", "Oui"], ["groupe", "Groupe électrogène"], ["non", "Non"]];
+const CH_ELEC = [["", "—"], ["oui", "Oui"], ["groupe", "Groupe électrogène"], ["non", "Non"], ["adef", "À définir"]];
 const CH_NET = [["", "—"], ["bon", "Bon"], ["faible", "Faible"], ["aucun", "Aucun"]];
 const CH_ACCES = [["", "—"], ["voiture", "Voiture"], ["4x4", "4x4"], ["pied", "À pied"], ["heliport", "Hélicoptère"]];
 const CH_FIELDS = [["mat", "Matériel", CH_MAT], ["elec", "Électricité", CH_ELEC], ["net", "Réseau", CH_NET], ["acces", "Accès véhicule", CH_ACCES]];
