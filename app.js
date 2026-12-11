@@ -651,7 +651,7 @@ function renderAll() {
   const R = rowsOut(S);
   const gpsCells = (i, name) => {
     const g = ptGps(S, i), ch = isChrono(S, i);
-    const gc = g ? `<a href="#" class="gpslink" data-lat="${g.lat.toFixed(6)}" data-lon="${g.lon.toFixed(6)}" title="${g.manual ? "Coordonnées saisies" : g.wpt ? "Waypoint du GPX" : "Position estimée sur la trace"} · ouvrir la carte">${fmtGps(g)}</a>` : "—";
+    const gc = g ? `<a href="#" class="gpslink" data-lat="${g.lat.toFixed(6)}" data-lon="${g.lon.toFixed(6)}" title="${g.manual ? "Coordonnées saisies" : g.wpt ? "Waypoint du GPX" : "Position estimée sur la trace"} · ouvrir dans Google Maps">${fmtGps(g)}</a>` : "—";
     const cc = VIEWER ? (ch ? "✓" : "") : `<input type="checkbox" class="chrin" data-row="${i}"${ch ? " checked" : ""} aria-label="Point de chronométrage ${esc(name)}">`;
     return `<td class="l num gps">${gc}</td><td class="chrcell">${cc}</td>`;
   };
@@ -999,7 +999,7 @@ $("tbl").addEventListener("click", (e) => {
   if (!a) return;
   e.preventDefault();
   const lat = a.dataset.lat, lon = a.dataset.lon;
-  const url = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=16/${lat}/${lon}`;
+  const url = `https://www.google.com/maps/search/?api=1&query=${lat},${lon}`;
   if (window.tempo && window.tempo.openExternal) window.tempo.openExternal(url); else window.open(url, "_blank", "noopener");
 });
 $("tbl").addEventListener("keydown", (e) => { if (e.target.classList.contains("bhin") && e.key === "Enter") e.target.blur(); });
