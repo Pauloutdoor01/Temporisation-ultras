@@ -1531,8 +1531,108 @@ new ResizeObserver(() => { if (VIEW === "affl") drawAfflAll(); }).observe($("afC
 new MutationObserver(() => { if (VIEW === "affl") drawAfflAll(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (VIEW === "affl") drawAfflAll(); });
 
+/* ---------- Espace prestataire chronométrage ----------
+   EV.chronoPlan = { clé du point : { mat, elec, net, acces, note } } ; absent sur les anciens événements. */
+const CH_MAT = [["", "—"], ["tapis", "Tapis"], ["auto", "Automatique"], ["raquette", "Raquette"]];
+const CH_ELEC = [["", "—"], ["oui", "Oui"], ["groupe", "Groupe électrogène"], ["non", "Non"]];
+const CH_NET = [["", "—"], ["bon", "Bon"], ["faible", "Faible"], ["aucun", "Aucun"]];
+const CH_ACCES = [["", "—"], ["voiture", "Voiture"], ["4x4", "4x4"], ["pied", "À pied"], ["heliport", "Hélicoptère"]];
+const CH_FIELDS = [["mat", "Matériel", CH_MAT], ["elec", "Électricité", CH_ELEC], ["net", "Réseau", CH_NET], ["acces", "Accès véhicule", CH_ACCES]];
+const chNorm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+let CH_LIST = [];
+async function chronoPoints() {
+  const groups = [];
+  for (const ctx of await allContexts()) {
+    const rows = ctx.res.rows, label = (ctx.F.label || "").trim() || "Format " + (EV.formats.indexOf(ctx.F) + 1);
+    rows.forEach((r, i) => {
+      if (!isChrono(ctx, i)) return;
+      const n = chNorm(r.name), g = ptGps(ctx, i);
+      // même nom et même endroit (< 500 m) = même point de chrono
+      let G = groups.find((x) => x.norm === n && (!x.gps || !g || TM.hav(x.gps, g) < 0.5));
+      if (!G) {
+        const twin = groups.some((x) => x.norm === n);
+        G = { norm: n, key: twin ? n + "|" + ctx.F.id : n, name: twin ? `${r.name} (${label})` : r.name, gps: g, fmts: [], first: Infinity, last: -Infinity };
+        groups.push(G);
+      }
+      G.fmts.push({ label, km: r.km, lead: r.lead, last: r.last, bh: r.bhMs });
+      G.first = Math.min(G.first, r.lead); G.last = Math.max(G.last, r.last);
+    });
+  }
+  return groups.sort((a, b) => a.first - b.first);
+}
+const chGet = (key) => (EV.chronoPlan && EV.chronoPlan[key]) || {};
+const chLabel = (list, v) => { const o = list.find((x) => x[0] === v); return o && v ? o[1] : ""; };
+async function openChrono() {
+  CH_LIST = await chronoPoints();
+  $("chTitle").textContent = "Prestataire chronométrage · " + ((EV.name || "").trim() || "Événement");
+  $("chEmpty").hidden = !!CH_LIST.length; $("chBody").hidden = !CH_LIST.length;
+  const sel = (key, f, list, v) => VIEWER ? `<span class="chval${v ? "" : " none"}">${esc(chLabel(list, v) || "—")}</span>`
+    : `<select data-key="${esc(key)}" data-f="${f}" aria-label="${f}">${list.map(([k, l]) => `<option value="${k}"${k === (v || "") ? " selected" : ""}>${l}</option>`).join("")}</select>`;
+  let h = `<thead><tr><th class="l">Point</th><th class="l">Courses concernées</th><th>1er coureur</th><th>Dernier coureur</th>${CH_FIELDS.map((f) => `<th class="l">${f[1]}</th>`).join("")}<th class="l">Remarques</th><th class="l">GPS approximatif</th></tr></thead><tbody>`;
+  CH_LIST.forEach((G) => {
+    const d = chGet(G.key);
+    const fm = G.fmts.map((x) => `<span class="chfmt"><b>${esc(x.label)}</b> · km ${x.km.toFixed(1)} · ${clock(x.lead, true)} → ${clock(x.last, true)}${x.bh ? ` · BH ${clock(x.bh, true)}` : ""}</span>`).join("");
+    const gl = G.gps ? `<a href="#" class="gpslink" data-lat="${G.gps.lat.toFixed(6)}" data-lon="${G.gps.lon.toFixed(6)}" title="Ouvrir dans Google Maps">${fmtGps(G.gps)}</a>` : "—";
+    const note = VIEWER ? `<span>${esc(d.note || "")}</span>` : `<input type="text" class="chnote" data-key="${esc(G.key)}" data-f="note" value="${esc(d.note || "")}" placeholder="—" aria-label="Remarques ${esc(G.name)}">`;
+    h += `<tr><td class="l name">${esc(G.name)}</td><td class="l">${fm}</td><td class="lead">${clock(G.first, true)}</td><td class="last">${clock(G.last, true)}</td>${CH_FIELDS.map(([f, , list]) => `<td class="l">${sel(G.key, f, list, d[f])}</td>`).join("")}<td class="l">${note}</td><td class="l num gps">${gl}</td></tr>`;
+  });
+  $("chTbl").innerHTML = h + "</tbody>";
+  showView("chrono");
+}
+function chSet(e) {
+  const t = e.target, key = t.dataset && t.dataset.key, f = t.dataset && t.dataset.f;
+  if (VIEWER || !key || !f) return;
+  EV.chronoPlan = EV.chronoPlan || {};
+  const d = EV.chronoPlan[key] = EV.chronoPlan[key] || {};
+  d[f] = t.value.trim();
+  saveWork();
+}
+$("chTbl").addEventListener("change", chSet);
+$("chTbl").addEventListener("keydown", (e) => { if (e.target.classList.contains("chnote") && e.key === "Enter") e.target.blur(); });
+$("chTbl").addEventListener("click", (e) => {
+  const a = e.target.closest(".gpslink"); if (!a) return;
+  e.preventDefault();
+  const url = `https://www.google.com/maps/search/?api=1&query=${a.dataset.lat},${a.dataset.lon}`;
+  if (window.tempo && window.tempo.openExternal) window.tempo.openExternal(url); else window.open(url, "_blank", "noopener");
+});
+function chRows() {
+  return CH_LIST.map((G) => {
+    const d = chGet(G.key);
+    return [G.name, G.fmts.map((x) => `${x.label} (km ${x.km.toFixed(1)}) : ${clock(x.lead, true)} - ${clock(x.last, true)}${x.bh ? ` - BH ${clock(x.bh, true)}` : ""}`).join("\n"),
+      clock(G.first, true), clock(G.last, true), ...CH_FIELDS.map(([f, , list]) => chLabel(list, d[f])), d.note || "", fmtGps(G.gps)];
+  });
+}
+const CH_HEAD = ["Point", "Courses concernées", "1er coureur", "Dernier coureur", ...CH_FIELDS.map((f) => f[1]), "Remarques", "GPS approximatif"];
+$("chPdf").onclick = async () => {
+  if (!window.jspdf) { toast("Le module PDF n'a pas pu se charger."); return; }
+  CH_LIST = await chronoPoints();
+  if (!CH_LIST.length) { toast("Aucun point de chronométrage : coche la case « Chrono » dans le tableau."); return; }
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+  doc.setFont("helvetica", "bold"); doc.setFontSize(18); doc.text(`Plan global de chronométrage - ${(EV.name || "").trim() || "Événement"}`, 12, 15);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(90);
+  doc.text(`${CH_LIST.length} point(s) de chronométrage - horaires estimés par la temporisation - édité le ${new Date().toLocaleDateString("fr-FR")}`, 12, 21);
+  doc.autoTable({
+    startY: 26, margin: { left: 12, right: 12 },
+    head: [CH_HEAD], body: chRows(),
+    styles: { font: "helvetica", fontSize: 7.6, cellPadding: 1.6, valign: "top", lineColor: [214, 221, 216], lineWidth: 0.1 },
+    headStyles: { fillColor: [23, 32, 29], textColor: 255, fontStyle: "bold" },
+    columnStyles: { 0: { fontStyle: "bold", cellWidth: 34 }, 1: { cellWidth: 70 }, 2: { textColor: [29, 108, 136], fontStyle: "bold" }, 3: { textColor: [148, 101, 16], fontStyle: "bold" }, 8: { cellWidth: 40 } },
+    alternateRowStyles: { fillColor: [244, 246, 244] },
+  });
+  await offer(`plan-chrono-${slug()}.pdf`, doc.output("blob"));
+};
+$("chCsv").onclick = async () => {
+  CH_LIST = await chronoPoints();
+  if (!CH_LIST.length) { toast("Aucun point de chronométrage : coche la case « Chrono » dans le tableau."); return; }
+  const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
+  const csv = "﻿" + [CH_HEAD, ...chRows()].map((r) => r.map(q).join(";")).join("\r\n");
+  await offer(`plan-chrono-${slug()}.csv`, new Blob([csv], { type: "text/csv;charset=utf-8" }));
+};
+$("bChrono").onclick = () => { if (VIEW === "chrono") { showView("table"); return; } openChrono(); };
+
 /* ---------- Vues : tableau, flux, réglages, calage ---------- */
-const VIEWS = { table: "vTable", flux: "flux", affl: "vAffl", settings: "vSettings", calib: "vCalib", assist: "vAssist" };
+const VIEWS = { table: "vTable", flux: "flux", affl: "vAffl", chrono: "vChrono", settings: "vSettings", calib: "vCalib", assist: "vAssist" };
 let VIEW = "table";
 function showView(v) {
   if (VIEW === "flux" && v !== "flux") { FX.playing = false; cancelAnimationFrame(FX.raf); $("fxPlay").textContent = "Lecture"; }
@@ -1542,6 +1642,8 @@ function showView(v) {
   $("bFlux").classList.toggle("primary", v !== "flux");
   $("bAffl").textContent = v === "affl" ? "Retour au tableau" : "Affluence ravitaillements";
   $("bAffl").classList.toggle("primary", v === "affl");
+  $("bChrono").textContent = v === "chrono" ? "Retour au tableau" : "Je suis prestataire chronométrage";
+  $("bChrono").classList.toggle("primary", v === "chrono");
   $("bSet").classList.toggle("primary", v === "settings");
   $("bCal").classList.toggle("primary", v === "calib");
   $("bAssist").classList.toggle("primary", v === "assist");
@@ -2223,7 +2325,7 @@ async function aiAfterBoot() {
     } catch (e) { $("title").textContent = e.message; $("tabs").hidden = true; $("fmtView").hidden = true; return; }
     await showEvent();
     setInterval(async () => {
-      try { if (await viewerLoad(false)) { await showEvent(); if (FX.on) openFlux(true); if (VIEW === "affl") openAffl(); toast("Mise à jour reçue de l'organisation."); } } catch (e) {}
+      try { if (await viewerLoad(false)) { await showEvent(); if (FX.on) openFlux(true); if (VIEW === "affl") openAffl(); if (VIEW === "chrono") openChrono(); toast("Mise à jour reçue de l'organisation."); } } catch (e) {}
     }, 60000);
     return;
   }
