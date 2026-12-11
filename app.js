@@ -584,7 +584,25 @@ function gpsAt(c, km) {
 function ptGps(ctx, i) {
   const rows = ctx.res.rows, r = rows[i], p = r.pt;
   if (i > 0 && i < rows.length - 1 && p && Number.isFinite(p.lat) && Number.isFinite(p.lon)) return { lat: p.lat, lon: p.lon, manual: true };
-  return gpsAt(ctx.course, r.km);
+  const g = gpsAt(ctx.course, r.km);
+  if (i > 0 && i < rows.length - 1 && p) { const w = wptFor(ctx.F, p, g); if (w) return { lat: w.lat, lon: w.lon, wpt: true }; }
+  return g;
+}
+// waypoint du GPX correspondant au point : même nom, sinon le plus proche (< 600 m) de la position estimée
+function wptFor(F, p, g) {
+  const W = (F && F.wpts || []).filter((w) => Number.isFinite(w.lat) && Number.isFinite(w.lon));
+  if (!W.length) return null;
+  const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const n = norm(p.name);
+  if (n) {
+    const same = W.filter((w) => norm(w.name) === n);
+    if (same.length === 1 || (same.length && !g)) return same[0];
+    if (same.length && g) return same.reduce((a, b) => (TM.hav(a, g) <= TM.hav(b, g) ? a : b));
+  }
+  if (!g) return null;
+  let best = null, bd = 0.6;
+  W.forEach((w) => { const d = TM.hav(w, g); if (d < bd) { bd = d; best = w; } });
+  return best;
 }
 // départ et arrivée chronométrés par défaut ; les autres points seulement si la case est cochée
 function isChrono(ctx, i) {
@@ -604,8 +622,10 @@ function parseGps(s) {
 function refreshGpsHints() {
   const F = curF();
   document.querySelectorAll("#pts .gpsin").forEach((inp) => {
-    const g = S && S.F === F && inp._pt ? gpsAt(S.course, inp._pt.km) : null;
-    inp.placeholder = g ? "GPS auto : " + fmtGps(g) : "GPS : lat, lon";
+    let g = S && S.F === F && inp._pt ? gpsAt(S.course, inp._pt.km) : null;
+    const w = inp._pt ? wptFor(F, inp._pt, g) : null;
+    if (w) g = w;
+    inp.placeholder = g ? (w ? "GPS waypoint : " : "GPS approximatif : ") + fmtGps(g) : "GPS : lat, lon";
   });
 }
 function fmtTitle(F) { const ev = (EV.name || "").trim() || "Course sans nom", l = (F.label || "").trim(); return l ? `${ev} - ${l}` : ev; }
@@ -631,7 +651,7 @@ function renderAll() {
   const R = rowsOut(S);
   const gpsCells = (i, name) => {
     const g = ptGps(S, i), ch = isChrono(S, i);
-    const gc = g ? `<a href="#" class="gpslink" data-lat="${g.lat.toFixed(6)}" data-lon="${g.lon.toFixed(6)}" title="${g.manual ? "Coordonnées saisies" : "Position sur la trace"} · ouvrir la carte">${fmtGps(g)}</a>` : "—";
+    const gc = g ? `<a href="#" class="gpslink" data-lat="${g.lat.toFixed(6)}" data-lon="${g.lon.toFixed(6)}" title="${g.manual ? "Coordonnées saisies" : g.wpt ? "Waypoint du GPX" : "Position estimée sur la trace"} · ouvrir la carte">${fmtGps(g)}</a>` : "—";
     const cc = VIEWER ? (ch ? "✓" : "") : `<input type="checkbox" class="chrin" data-row="${i}"${ch ? " checked" : ""} aria-label="Point de chronométrage ${esc(name)}">`;
     return `<td class="l num gps">${gc}</td><td class="chrcell">${cc}</td>`;
   };
@@ -640,7 +660,7 @@ function renderAll() {
   const secSpd = (i, k) => (i ? spd(res.rows[i].dkm, res.rows[i][k] - res.rows[i - 1][k]) : "");
   const totKm = res.rows[res.rows.length - 1].km;
   let h = `<thead><tr><th colspan="4"></th><th colspan="3" class="grp">Section</th><th colspan="2" class="grp">Cumul</th><th class="grp g-lead" colspan="3">Tête de course</th>${fem ? `<th class="grp g-fem" colspan="3">1re femme</th>` : ""}<th class="grp g-last" colspan="3">Dernier coureur</th><th class="grp g-bh">BH</th><th class="grp" colspan="2">Pointage</th></tr>
-  <tr><th class="l">N°</th><th class="l">Point</th><th>Alt.</th><th>Km</th><th>Km</th><th>D+</th><th>D-</th><th>D+</th><th>D-</th><th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th>${fem ? `<th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th>` : ""}<th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th><th>Saisie</th><th class="l" title="Latitude, longitude (clic : ouvrir la carte)">GPS</th><th title="Point de chronométrage">Chrono</th></tr></thead><tbody>`;
+  <tr><th class="l">N°</th><th class="l">Point</th><th>Alt.</th><th>Km</th><th>Km</th><th>D+</th><th>D-</th><th>D+</th><th>D-</th><th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th>${fem ? `<th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th>` : ""}<th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th><th>Saisie</th><th class="l" title="Latitude, longitude (clic : ouvrir la carte)">GPS approximatif</th><th title="Point de chronométrage">Chrono</th></tr></thead><tbody>`;
   R.forEach((o, i) => {
     const r = res.rows[i];
     const tag = o.type ? ` <span class="tag ${r.type}">${o.type}</span>` : "";
@@ -738,7 +758,7 @@ function exportCols(ctx) {
   if (fem) cols.push(["1re femme", "fem"], ["Tps femme", "femE"]);
   cols.push(["Dernier", "last"], ["Tps dernier", "lastE"]);
   if (bh) cols.push(["BH", "bh"]);
-  cols.push(["GPS", "gps"], ["Chrono", "chrono"]);
+  cols.push(["GPS approximatif", "gps"], ["Chrono", "chrono"]);
   return cols;
 }
 function profilePNG(ctx) {
