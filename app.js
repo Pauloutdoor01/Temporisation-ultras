@@ -115,8 +115,44 @@ async function loadWork() {
 
 /* ---------- Archives ---------- */
 let arcBusy = false;
-const arcAll = () => storeOp("a", "readonly", (st) => st.getAll()).then((v) => v || []);
-const arcGet = (id) => storeOp("a", "readonly", (st) => st.get(id));
+/* Lecture robuste : si un seul fichier d'archive est illisible, la lecture groupée échoue ;
+   on relit alors les archives une par une en ignorant seulement celles qui posent problème. */
+let arcReadErr = 0;
+const arcMem = new Map();   // archives importées à la main mais impossibles à écrire sur le disque (accès refusé)
+/* Remet en forme une archive, quelle que soit sa version : { id, ev:{formats} } ou un événement brut { name, formats }. */
+function normArc(r, key) {
+  if (!r || typeof r !== "object") return null;
+  if (r.ev && typeof r.ev === "object" && Array.isArray(r.ev.formats) && r.ev.formats.length) {
+    if (!r.id) r.id = key || uid("ar");
+    return r;
+  }
+  if (Array.isArray(r.formats) && r.formats.length && r.formats.every((f) => f && typeof f === "object")) {
+    const ev = clone(r);
+    return { id: key || r.archiveId || uid("ar"), titre: evLabel(ev), formats: fmtList(ev), maj: +r.maj || Date.now(), exporte: null, ev };
+  }
+  return null;
+}
+const arcOk = (r) => !!normArc(r);
+async function arcAll() {
+  arcReadErr = 0;
+  const byId = new Map();
+  const add = (r, k) => { const n = normArc(r, k); if (n) byId.set(n.id, n); return !!n; };
+  const keys = await storeOp("a", "readonly", (st) => st.getAllKeys());
+  if (Array.isArray(keys)) {
+    for (const k of keys) {
+      let r = null;
+      try { r = await storeOp("a", "readonly", (st) => st.get(k)); } catch (e) { r = null; }
+      if (!add(r, k)) { arcReadErr++; console.warn("Archive illisible :", k, r); }
+    }
+  } else {
+    const v = await storeOp("a", "readonly", (st) => st.getAll());
+    if (Array.isArray(v)) v.forEach((r) => { if (!add(r)) arcReadErr++; });
+    else arcReadErr = -1;
+  }
+  arcMem.forEach((r, id) => { if (!byId.has(id)) byId.set(id, r); });
+  return [...byId.values()];
+}
+const arcGet = async (id) => normArc(await storeOp("a", "readonly", (st) => st.get(id)), id) || arcMem.get(id) || (await arcAll()).find((r) => r.id === id) || null;
 function evLabel(ev) { return (ev.name || "").trim() || "Événement sans nom"; }
 function fmtList(ev) { return ev.formats.map((f) => (f.label || "").trim() || "sans nom").join(" · "); }
 async function archiveCurrent(exported) {
@@ -124,7 +160,8 @@ async function archiveCurrent(exported) {
   const prev = await arcGet(EV.archiveId);
   const rec = { id: EV.archiveId, titre: evLabel(EV), formats: fmtList(EV), maj: Date.now(), exporte: exported ? Date.now() : (prev && prev.exporte) || null, ev: clone(EV) };
   arcBusy = true;
-  await storeOp("a", "readwrite", (st) => st.put(rec, rec.id));
+  const okA = await storeOp("a", "readwrite", (st) => st.put(rec, rec.id));
+  if (okA == null) arcMem.set(rec.id, rec); else arcMem.delete(rec.id);
   await storeOp("w", "readwrite", (st) => st.put(clone(EV), "current"));
   arcBusy = false;
   renderArchives();
@@ -149,6 +186,7 @@ async function deleteArchive(id) {
 }
 async function gcTracks() {
   const recs = await arcAll(), keep = new Set();
+  if (arcReadErr) return;   // archives mal lues : on ne supprime aucune trace par précaution
   [EV].concat(recs.map((r) => r.ev)).forEach((ev) => ev.formats.forEach((f) => f.trackId && keep.add(f.trackId)));
   const keys = (await storeOp("t", "readonly", (st) => st.getAllKeys())) || [];
   keys.forEach((k) => { if (!keep.has(k)) { storeOp("t", "readwrite", (st) => st.delete(k)); tracks.delete(k); } });
@@ -157,20 +195,30 @@ function fmtDT(ms) { const d = new Date(ms); return d.toLocaleDateString("fr-FR"
 function arcBtn(t, fn) { const b = document.createElement("button"); b.type = "button"; b.className = "ghost sm"; b.textContent = t; b.onclick = fn; return b; }
 async function renderArchives() {
   const ul = $("arcList"), q = ($("arcQ").value || "").toLowerCase().trim();
-  let recs = (await arcAll()).sort((a, b) => b.maj - a.maj);
+  let recs = (await arcAll()).sort((a, b) => (+b.maj || 0) - (+a.maj || 0));
+  const err = arcReadErr;
   $("arcCount").textContent = recs.length ? `(${recs.length})` : "";
   if (q) recs = recs.filter((r) => ((r.titre || "") + " " + (r.formats || "")).toLowerCase().includes(q));
   ul.textContent = "";
-  if (!recs.length) {
+  if (err) {
+    if (!renderArchives.warned) { renderArchives.warned = true; $("arcBox").open = true; if (err < 0) toast("Accès au dossier des archives refusé : regarde le message dans « Archives »."); }
     const li = document.createElement("li"); li.className = "arc-empty";
-    li.textContent = q ? "Aucune archive ne correspond." : "Aucune archive pour l'instant. Ton prochain export PDF arrivera ici.";
+    li.textContent = err < 0 ? "L'appli n'arrive pas à lire le dossier des archives : macOS lui a sans doute retiré l'accès à ton dossier Documents. Va dans Réglages Système > Confidentialité et sécurité > Fichiers et dossiers, active « Dossier Documents » pour Temporisation Ultra Trail, puis rouvre l'appli. En attendant, « Importer des archives » te permet de choisir directement les fichiers du dossier archives. Rien n'est effacé."
+      : `${err} fichier(s) d'archive illisible(s) laissé(s) de côté. Essaie « Importer des archives » et choisis-les dans le dossier archives.`;
+    ul.append(li);
+  }
+  if (!recs.length) {
+    if (err) return;
+    const li = document.createElement("li"); li.className = "arc-empty";
+    li.textContent = q ? "Aucune archive ne correspond." : "Aucune archive trouvée. Si tes fichiers sont dans le dossier des données, clique sur « Importer des archives » et sélectionne-les (dossier archives, et traces pour les GPX).";
     ul.append(li); return;
   }
   recs.forEach((r) => {
+    try {
     const cur = r.id === EV.archiveId;
     const li = document.createElement("li"); li.className = "arc-item" + (cur ? " current" : "");
-    const t = document.createElement("strong"); t.textContent = r.titre;
-    const f = document.createElement("span"); f.className = "arc-meta"; f.textContent = r.formats;
+    const t = document.createElement("strong"); t.textContent = r.titre || evLabel(r.ev);
+    const f = document.createElement("span"); f.className = "arc-meta"; f.textContent = r.formats || fmtList(r.ev);
     const m = document.createElement("span"); m.className = "arc-meta";
     m.textContent = (cur ? "Ouvert en ce moment · " : "") + (r.exporte ? "Export du " + fmtDT(r.exporte) : "Jamais exporté") + " · modifié le " + fmtDT(r.maj);
     const act = document.createElement("div"); act.className = "arc-act";
@@ -183,6 +231,7 @@ async function renderArchives() {
     });
     act.append(open, dup, del);
     li.append(t, f, m, act); ul.append(li);
+    } catch (e) { console.error("Archive non affichée", r && r.id, e); }
   });
 }
 
@@ -297,7 +346,8 @@ function fillForm() {
   $("fmtRunners").value = F.runners || "";
 }
 async function showEvent() {
-  fillForm(); renderTabs(); renderPts(); renderArchives();
+  renderArchives().catch((e) => console.error(e));   // en premier : une erreur ailleurs ne doit pas cacher les archives
+  fillForm(); renderTabs(); renderPts();
   await recomputeNow();
 }
 function guessType(n) {
@@ -863,17 +913,46 @@ $("newEvent").onclick = async () => {
   $("evName").focus();
 };
 /* import du fichier exporté depuis la version en ligne (ou depuis une autre appli) */
-async function importArchives(text) {
-  let d; try { d = JSON.parse(text); } catch (e) { toast("Ce fichier n'est pas un export d'archives Temporisation Ultra Trail."); return; }
-  if (!d || d.type !== "tempo-ultra-archives" || !Array.isArray(d.archives)) { toast("Ce fichier n'est pas un export d'archives Temporisation Ultra Trail."); return; }
-  for (const [id, a] of Object.entries(d.tracks || {})) await storeOp("t", "readwrite", (st) => st.put(a, id));
-  let n = 0;
-  for (const r of d.archives) { if (!r || !r.id || !r.ev) continue; await storeOp("a", "readwrite", (st) => st.put(r, r.id)); n++; }
+/* Accepte aussi, un par un ou en sélection multiple, les fichiers du dossier des données :
+   archives (archives/*.json), événement en cours (travail/current.json) et traces (traces/*.json). */
+async function importOne(text, fname) {
+  let d; try { d = JSON.parse(text); } catch (e) { return { a: 0, t: 0, bad: 1 }; }
+  const base = String(fname || "").replace(/\.json$/i, "");
+  let a = 0, t = 0;
+  const putArc = async (r, k) => {
+    const n = normArc(r, k); if (!n) return;
+    const ok = await storeOp("a", "readwrite", (st) => st.put(n, n.id));
+    if (ok == null) arcMem.set(n.id, n);
+    a++;
+  };
+  const putTrk = async (arr, id) => {
+    if (!id || !Array.isArray(arr) || arr.length < 6) return;
+    tracks.set(id, unpackTrack(arr));
+    await storeOp("t", "readwrite", (st) => st.put(arr, id));
+    t++;
+  };
+  if (d && d.type === "tempo-ultra-archives" && Array.isArray(d.archives)) {
+    for (const [id, x] of Object.entries(d.tracks || {})) await putTrk(x, id);
+    for (const r of d.archives) await putArc(r, r && r.id);
+  } else if (Array.isArray(d) && d.length && d.every((x) => typeof x === "number")) {
+    await putTrk(d, base);
+  } else if (normArc(d, base)) {
+    await putArc(d, d.ev ? (d.id || base) : (d.archiveId || (base === "current" ? null : base)));
+  } else return { a: 0, t: 0, bad: 1 };
+  return { a, t, bad: 0 };
+}
+async function importArchives(files) {
+  let a = 0, t = 0, bad = 0;
+  for (const f of files) {
+    try { const r = await importOne(await f.text(), f.name); a += r.a; t += r.t; bad += r.bad; } catch (e) { bad++; }
+  }
+  rawCache.clear();
   $("arcBox").open = true; await renderArchives();
-  toast(`${n} archive(s) importée(s). Clique sur « Ouvrir » pour reprendre un événement.`);
+  if (!a && !t) { toast("Aucune archive reconnue dans ces fichiers."); return; }
+  toast(`${a} archive(s) et ${t} trace(s) importée(s)` + (bad ? `, ${bad} fichier(s) non reconnu(s)` : "") + ". Clique sur « Ouvrir » pour reprendre un événement.");
 }
 $("arcImport").onclick = () => $("arcFile").click();
-$("arcFile").onchange = () => { const f = $("arcFile").files[0]; if (f) f.text().then(importArchives); $("arcFile").value = ""; };
+$("arcFile").onchange = () => { const fs = [...$("arcFile").files]; if (fs.length) importArchives(fs); $("arcFile").value = ""; };
 $("arcSave").onclick = async () => { await archiveCurrent(false); $("arcBox").open = true; toast("Événement enregistré dans les archives."); };
 $("arcQ").addEventListener("input", renderArchives);
 $("tbl").addEventListener("change", (e) => {
