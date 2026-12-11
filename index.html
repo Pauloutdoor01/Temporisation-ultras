@@ -249,6 +249,18 @@ details.arc .count { color: var(--accent) }
 .afcard h3 small { font: 500 12px var(--f-body); text-transform: none; letter-spacing: 0; color: var(--muted) }
 .afcard canvas { width: 100%; height: 170px; display: block; cursor: crosshair }
 .afleg { cursor: default }
+.chfiches { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; align-items: start }
+.chfiche .hint { margin: 0 }
+.chfiche.soon { border-style: dashed; background: transparent }
+#chTbl { min-width: 1100px }
+#chTbl td { vertical-align: top }
+#chTbl td.l { white-space: normal }
+#chTbl select, #chTbl input { font-size: 12.5px; padding: 4px 6px; width: auto; min-width: 96px }
+#chTbl input.chnote { min-width: 170px; width: 100% }
+#chTbl .chfmt { display: block; font-size: 12px; color: var(--muted); white-space: nowrap }
+#chTbl .chfmt b { color: var(--ink) }
+#chTbl .chval { font-weight: 600 }
+#chTbl .chval.none { color: var(--muted); font-weight: 400 }
 </style>
 
 <header class="top"><div class="wrap">
@@ -257,6 +269,7 @@ details.arc .count { color: var(--accent) }
     <span id="roBadge" class="robadge" hidden>Lecture seule</span>
     <button id="bFlux" class="primary" type="button">Flux de course</button>
     <button id="bAffl" type="button">Affluence ravitaillements</button>
+    <button id="bChrono" type="button">Je suis prestataire chronométrage</button>
     <button id="bPdf" type="button">Exporter en PDF</button>
     <button id="bDocx" type="button">Exporter en Word</button>
     <button id="bShare" class="edit-only" type="button">Partager</button>
@@ -412,6 +425,28 @@ details.arc .count { color: var(--accent) }
     <div class="tablebox"><table id="afTbl" class="caltbl"></table></div>
     <p class="hint">Passe la souris sur un graphique pour lire le nombre de coureurs présents à une heure précise. Les zones grisées sont la nuit.</p>
     <div id="afCharts" class="afcharts"></div>
+  </div>
+</section>
+<section id="vChrono" class="wrap view" hidden>
+  <div class="vhead">
+    <div><h2 id="chTitle" class="fxtitle">Espace prestataire chronométrage</h2>
+    <p class="hint">Les fiches utiles au chronométrage de l'événement, à exporter et imprimer. Elles suivent toutes seules le tableau de temporisation : points, horaires et barrières.</p></div>
+  </div>
+  <div class="chfiches">
+    <section class="panel chfiche">
+      <h2>Plan global de chronométrage</h2>
+      <p class="hint">Tous les points de chronométrage, tous formats réunis : matériel, horaires du premier et du dernier coureur, courses concernées, électricité, réseau et accès.</p>
+      <div class="inline"><button type="button" class="primary" id="chPdf">Exporter en PDF</button><button type="button" class="ghost" id="chCsv">Exporter en tableur (CSV)</button></div>
+    </section>
+    <section class="panel chfiche soon">
+      <h2>Autres fiches</h2>
+      <p class="hint">D'autres fiches arriveront ici au fur et à mesure.</p>
+    </section>
+  </div>
+  <div id="chEmpty" class="empty" hidden><b>Aucun point de chronométrage</b><p>Coche la case « Chrono » des points concernés dans le tableau de temporisation (il faut au moins un format avec une trace).</p></div>
+  <div id="chBody">
+    <div class="tablebox"><table id="chTbl" class="caltbl"></table></div>
+    <p class="hint edit-only">Les points viennent de la case « Chrono » du tableau. Un point qui porte le même nom au même endroit dans plusieurs formats n'apparaît qu'une fois. Tes choix (matériel, électricité, réseau…) sont enregistrés avec l'événement et visibles en lecture seule par les prestataires.</p>
   </div>
 </section>
 <section id="vSettings" class="wrap view" hidden>
