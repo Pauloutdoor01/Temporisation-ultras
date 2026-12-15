@@ -1568,13 +1568,13 @@ async function openChrono() {
   $("chEmpty").hidden = !!CH_LIST.length; $("chBody").hidden = !CH_LIST.length;
   const sel = (key, f, list, v) => VIEWER ? `<span class="chval${v ? "" : " none"}">${esc(chLabel(list, v) || "—")}</span>`
     : `<select data-key="${esc(key)}" data-f="${f}" aria-label="${f}">${list.map(([k, l]) => `<option value="${k}"${k === (v || "") ? " selected" : ""}>${l}</option>`).join("")}</select>`;
-  let h = `<thead><tr><th class="l">Point</th><th class="l">Courses concernées</th><th>1er coureur</th><th>Dernier coureur</th>${CH_FIELDS.map((f) => `<th class="l">${f[1]}</th>`).join("")}<th class="l">Remarques</th><th class="l">GPS approximatif</th></tr></thead><tbody>`;
+  let h = `<thead><tr><th class="l">Point</th><th class="l">GPS approximatif</th><th class="l">Courses concernées</th><th>1er coureur</th><th>Dernier coureur</th>${CH_FIELDS.map((f) => `<th class="l">${f[1]}</th>`).join("")}<th class="l">Remarques</th></tr></thead><tbody>`;
   CH_LIST.forEach((G) => {
     const d = chGet(G.key);
     const fm = G.fmts.map((x) => `<span class="chfmt"><b>${esc(x.label)}</b> · km ${x.km.toFixed(1)} · ${clock(x.lead, true)} → ${clock(x.last, true)}${x.bh ? ` · BH ${clock(x.bh, true)}` : ""}</span>`).join("");
     const gl = G.gps ? `<a href="#" class="gpslink" data-lat="${G.gps.lat.toFixed(6)}" data-lon="${G.gps.lon.toFixed(6)}" title="Ouvrir dans Google Maps">${fmtGps(G.gps)}</a>` : "—";
     const note = VIEWER ? `<span>${esc(d.note || "")}</span>` : `<input type="text" class="chnote" data-key="${esc(G.key)}" data-f="note" value="${esc(d.note || "")}" placeholder="—" aria-label="Remarques ${esc(G.name)}">`;
-    h += `<tr><td class="l name">${esc(G.name)}</td><td class="l">${fm}</td><td class="lead">${clock(G.first, true)}</td><td class="last">${clock(G.last, true)}</td>${CH_FIELDS.map(([f, , list]) => `<td class="l">${sel(G.key, f, list, d[f])}</td>`).join("")}<td class="l">${note}</td><td class="l num gps">${gl}</td></tr>`;
+    h += `<tr><td class="l name">${esc(G.name)}</td><td class="l num gps">${gl}</td><td class="l">${fm}</td><td class="lead">${clock(G.first, true)}</td><td class="last">${clock(G.last, true)}</td>${CH_FIELDS.map(([f, , list]) => `<td class="l">${sel(G.key, f, list, d[f])}</td>`).join("")}<td class="l">${note}</td></tr>`;
   });
   $("chTbl").innerHTML = h + "</tbody>";
   showView("chrono");
@@ -1598,11 +1598,11 @@ $("chTbl").addEventListener("click", (e) => {
 function chRows() {
   return CH_LIST.map((G) => {
     const d = chGet(G.key);
-    return [G.name, G.fmts.map((x) => `${x.label} (km ${x.km.toFixed(1)}) : ${clock(x.lead, true)} - ${clock(x.last, true)}${x.bh ? ` - BH ${clock(x.bh, true)}` : ""}`).join("\n"),
-      clock(G.first, true), clock(G.last, true), ...CH_FIELDS.map(([f, , list]) => chLabel(list, d[f])), d.note || "", fmtGps(G.gps)];
+    return [G.name, G.gps ? fmtGps(G.gps) : "", G.fmts.map((x) => `${x.label} (km ${x.km.toFixed(1)}) : ${clock(x.lead, true)} - ${clock(x.last, true)}${x.bh ? ` - BH ${clock(x.bh, true)}` : ""}`).join("\n"),
+      clock(G.first, true), clock(G.last, true), ...CH_FIELDS.map(([f, , list]) => chLabel(list, d[f])), d.note || ""];
   });
 }
-const CH_HEAD = ["Point", "Courses concernées", "1er coureur", "Dernier coureur", ...CH_FIELDS.map((f) => f[1]), "Remarques", "GPS approximatif"];
+const CH_HEAD = ["Point", "GPS approximatif", "Courses concernées", "1er coureur", "Dernier coureur", ...CH_FIELDS.map((f) => f[1]), "Remarques"];
 $("chPdf").onclick = async () => {
   if (!window.jspdf) { toast("Le module PDF n'a pas pu se charger."); return; }
   CH_LIST = await chronoPoints();
@@ -1617,8 +1617,14 @@ $("chPdf").onclick = async () => {
     head: [CH_HEAD], body: chRows(),
     styles: { font: "helvetica", fontSize: 7.6, cellPadding: 1.6, valign: "top", lineColor: [214, 221, 216], lineWidth: 0.1 },
     headStyles: { fillColor: [23, 32, 29], textColor: 255, fontStyle: "bold" },
-    columnStyles: { 0: { fontStyle: "bold", cellWidth: 34 }, 1: { cellWidth: 70 }, 2: { textColor: [29, 108, 136], fontStyle: "bold" }, 3: { textColor: [148, 101, 16], fontStyle: "bold" }, 8: { cellWidth: 40 } },
+    columnStyles: { 0: { fontStyle: "bold", cellWidth: 30 }, 1: { cellWidth: 26, textColor: [29, 108, 136] }, 2: { cellWidth: 62 }, 3: { textColor: [29, 108, 136], fontStyle: "bold" }, 4: { textColor: [148, 101, 16], fontStyle: "bold" }, 9: { cellWidth: 34 } },
     alternateRowStyles: { fillColor: [244, 246, 244] },
+    // coordonnées cliquables vers Google Maps dans le PDF
+    didDrawCell: (c) => {
+      if (c.section !== "body" || c.column.index !== 1) return;
+      const G = CH_LIST[c.row.index];
+      if (G && G.gps) doc.link(c.cell.x, c.cell.y, c.cell.width, c.cell.height, { url: `https://www.google.com/maps/search/?api=1&query=${G.gps.lat.toFixed(6)},${G.gps.lon.toFixed(6)}` });
+    },
   });
   await offer(`plan-chrono-${slug()}.pdf`, doc.output("blob"));
 };
