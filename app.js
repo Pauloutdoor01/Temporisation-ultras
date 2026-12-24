@@ -388,6 +388,11 @@ async function computeFormat(F) {
   } catch (e) { console.warn("relais", e); }
   return ctx;
 }
+// 1er passage réel au point i : la 1re équipe de relais si elle est prévue devant le 1er coureur solo
+function firstAt(ctx, i) {
+  const r = ctx.res.rows[i], t = ctx.res.relay && ctx.res.relay.times && ctx.res.relay.times[i];
+  return t != null && isFinite(t) && t < r.lead ? { ms: t, rel: true } : { ms: r.lead, rel: false };
+}
 let S = null; // contexte du format affiché
 
 /* ---------- Saisie ---------- */
@@ -1443,7 +1448,7 @@ async function buildAffl() {
       let g = groups.get(key);
       if (!g) groups.set(key, (g = { name: r.name.trim(), type: r.type, fis: new Set(), items: [], first: Infinity }));
       if (AF_RANK[r.type] > AF_RANK[g.type]) g.type = r.type;
-      g.fis.add(fi); g.first = Math.min(g.first, r.lead);
+      g.fis.add(fi); g.first = Math.min(g.first, firstAt(ctx, rows.indexOf(r)).ms);
       const t0 = P.tete.stops[r.type] || 0, t1 = P.dernier.stops[r.type] || 0, mid = (t0 + t1) / 2;
       for (let j = 0; j < K; j++) {
         const q = (j + 0.5) / K, arr = r.lead + Math.pow(q, sp) * (r.last - r.lead);
@@ -1626,8 +1631,10 @@ async function chronoPoints() {
         G = { norm: n, key: twin ? n + "|" + ctx.F.id : n, name: twin ? `${r.name} (${label})` : r.name, gps: g, fmts: [], first: Infinity, last: -Infinity };
         groups.push(G);
       }
-      G.fmts.push({ label, km: r.km, lead: r.lead, last: r.last, bh: r.bhMs });
-      G.first = Math.min(G.first, r.lead); G.last = Math.max(G.last, r.last);
+      const fa = firstAt(ctx, i);
+      G.fmts.push({ label, km: r.km, lead: fa.ms, rel: fa.rel, last: r.last, bh: r.bhMs });
+      if (fa.ms < G.first) G.firstRel = fa.rel; else if (fa.ms === G.first) G.firstRel = G.firstRel || fa.rel;
+      G.first = Math.min(G.first, fa.ms); G.last = Math.max(G.last, r.last);
     });
   }
   return groups.sort((a, b) => a.first - b.first);
@@ -1643,10 +1650,10 @@ async function openChrono() {
   let h = `<thead><tr><th class="l">Point</th><th class="l">GPS approximatif</th><th class="l">Courses concernées</th><th>1er coureur</th><th>Dernier coureur</th>${CH_FIELDS.map((f) => `<th class="l">${f[1]}</th>`).join("")}<th class="l">Remarques</th></tr></thead><tbody>`;
   CH_LIST.forEach((G) => {
     const d = chGet(G.key);
-    const fm = G.fmts.map((x) => `<span class="chfmt"><b>${esc(x.label)}</b> · km ${x.km.toFixed(1)} · ${clock(x.lead, true)} → ${clock(x.last, true)}${x.bh ? ` · BH ${clock(x.bh, true)}` : ""}</span>`).join("");
+    const fm = G.fmts.map((x) => `<span class="chfmt"><b>${esc(x.label)}</b> · km ${x.km.toFixed(1)} · ${clock(x.lead, true)}${x.rel ? " (relais)" : ""} →${clock(x.last, true)}${x.bh ? ` · BH ${clock(x.bh, true)}` : ""}</span>`).join("");
     const gl = G.gps ? `<a href="#" class="gpslink" data-lat="${G.gps.lat.toFixed(6)}" data-lon="${G.gps.lon.toFixed(6)}" title="Ouvrir dans Google Maps">${fmtGps(G.gps)}</a>` : "—";
     const note = VIEWER ? `<span>${esc(d.note || "")}</span>` : `<input type="text" class="chnote" data-key="${esc(G.key)}" data-f="note" value="${esc(d.note || "")}" placeholder="—" aria-label="Remarques ${esc(G.name)}">`;
-    h += `<tr><td class="l name">${esc(G.name)}</td><td class="l num gps">${gl}</td><td class="l">${fm}</td><td class="lead">${clock(G.first, true)}</td><td class="last">${clock(G.last, true)}</td>${CH_FIELDS.map(([f, , list]) => `<td class="l">${sel(G.key, f, list, d[f])}</td>`).join("")}<td class="l">${note}</td></tr>`;
+    h += `<tr><td class="l name">${esc(G.name)}</td><td class="l num gps">${gl}</td><td class="l">${fm}</td><td class="lead">${clock(G.first, true)}${G.firstRel ? `<br><span class="tag relais" title="1re équipe de relais, prévue devant le 1er coureur solo">Relais</span>` : ""}</td><td class="last">${clock(G.last, true)}</td>${CH_FIELDS.map(([f, , list]) => `<td class="l">${sel(G.key, f, list, d[f])}</td>`).join("")}<td class="l">${note}</td></tr>`;
   });
   $("chTbl").innerHTML = h + "</tbody>";
   showView("chrono");
@@ -1670,8 +1677,8 @@ $("chTbl").addEventListener("click", (e) => {
 function chRows() {
   return CH_LIST.map((G) => {
     const d = chGet(G.key);
-    return [G.name, G.gps ? fmtGps(G.gps) : "", G.fmts.map((x) => `${x.label} (km ${x.km.toFixed(1)}) : ${clock(x.lead, true)} - ${clock(x.last, true)}${x.bh ? ` - BH ${clock(x.bh, true)}` : ""}`).join("\n"),
-      clock(G.first, true), clock(G.last, true), ...CH_FIELDS.map(([f, , list]) => chLabel(list, d[f])), d.note || ""];
+    return [G.name, G.gps ? fmtGps(G.gps) : "", G.fmts.map((x) => `${x.label} (km ${x.km.toFixed(1)}) : ${clock(x.lead, true)}${x.rel ? " (relais)" : ""} - ${clock(x.last, true)}${x.bh ? ` - BH ${clock(x.bh, true)}` : ""}`).join("\n"),
+      clock(G.first, true) + (G.firstRel ? " (relais)" : ""),clock(G.last, true), ...CH_FIELDS.map(([f, , list]) => chLabel(list, d[f])), d.note || ""];
   });
 }
 const CH_HEAD = ["Point", "GPS approximatif", "Courses concernées", "1er coureur", "Dernier coureur", ...CH_FIELDS.map((f) => f[1]), "Remarques"];
