@@ -302,6 +302,36 @@ async function tigerLastK() {
   const h = TM.lastHours(c.total, c.dplus, Math.max(...c.ele), ref.tech || "standard");
   return h > 0 ? (c.total / TIGER_LAST_KMH) / h : null;
 }
+/* Relais : passages de relais des formats qui ont une épreuve en relais (départ et arrivée implicites).
+   Le format est reconnu par le nom de l'événement + du format et sa distance. */
+const RELAY_PRESETS = [
+  { name: "Trace des Maquisards 100", test: (t, km) => /maquisard/.test(t) && km > 80 && km < 130, hands: ["Maillat", "Cize", "Matafelon-Granges"] },
+  { name: "Western 165", test: (t, km) => /western/.test(t) && km > 130, hands: ["Ramatuelle", "Cavalaire-sur-Mer", "La Môle", "Val de Gilly", "La Garde-Freinet", "Le Plan-de-la-Tour", "Sainte-Maxime"] },
+  { name: "Tiger Balm Ultra 01", test: (t, km) => /tiger\s*balm/.test(t) && (/ultra\s*0?1\b/.test(t) || km > 130), hands: ["Lélex montée", "Forens", "Menthières", "Saint-Germain-de-Joux", "Nantua", "Dinoplagne", "Giron"] },
+  { name: "Ultra des 3 Vallées", test: (t, km) => /(3|trois)\s*vall/.test(t) && km > 130, hands: ["Brides-les-Bains", "Méribel-Mottaret", "Val Thorens", "Orelle", "Les Menuires", "Saint-Martin-de-Belleville", "Saint-Jean-de-Belleville"] },
+];
+const REL_STOP = new Set(["saint", "sainte", "st", "ste", "montee", "descente", "le", "la", "les", "de", "des", "du", "sur", "en", "l", "d"]);
+const relWords = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim().replace(/\bst\b/g, "saint").replace(/\bste\b/g, "sainte").split(" ").filter(Boolean);
+// lignes du tableau des passages de relais, dans l'ordre du parcours ; noms introuvables à part
+function relayHands(F, course, rows) {
+  const t = ((EV.name || "") + " " + (F.label || "")).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+  const P = RELAY_PRESETS.find((p) => p.test(t, course.total));
+  if (!P) return null;
+  const found = [], missing = [];
+  let from = 1;
+  P.hands.forEach((h) => {
+    const kw = relWords(h), sig = kw.filter((w) => !REL_STOP.has(w));
+    const words = (i) => new Set(relWords(rows[i].name));
+    let at = -1;
+    for (let i = from; i < rows.length - 1 && at < 0; i++) { const W = words(i); if (sig.length && sig.every((w) => W.has(w))) at = i; }
+    if (at < 0 && sig.length) {   // à défaut : le mot le plus distinctif (ex. « Cavalaire » pour « Cavalaire-sur-Mer »)
+      const key = [...sig].sort((a, b) => b.length - a.length)[0];
+      for (let i = from; i < rows.length - 1 && at < 0; i++) if (words(i).has(key)) at = i;
+    }
+    if (at < 0) missing.push(h); else { found.push(at); from = at + 1; }
+  });
+  return { preset: P.name, rows: found, missing };
+}
 const rawCache = new Map(); // trackId -> course rééchantillonnée
 async function computeFormat(F) {
   const tr = await getTrack(F.trackId);
@@ -321,6 +351,13 @@ async function computeFormat(F) {
   if (tk) ctx.res.lastNote = `calé sur ${String(TIGER_LAST_KMH).replace(".", ",")} km/h au ${TIGER_REF_KM} km`;
   ctx.res.maqLead = mid ? mid.year : mq ? [...new Set(mq.lead.map((r) => r.year))].join(", ") : "";
   applyBH(ctx.res, F);
+  try {
+    const rh = relayHands(F, course, ctx.res.rows);
+    if (rh && rh.rows.length) {
+      const rl = TM.relay(course, ctx.res.rows, rh.rows.map((i) => ctx.res.rows[i].km), { startMs: opts.startMs, idx: opts.idx, tech: opts.tech, refK: ctx.res.refK });
+      ctx.res.relay = { ...rl, preset: rh.preset, rows: rh.rows, missing: rh.missing };
+    }
+  } catch (e) { console.warn("relais", e); }
   return ctx;
 }
 let S = null; // contexte du format affiché
@@ -561,6 +598,8 @@ function rowsOut(ctx) {
       last: clock(r.last, md), lastE: dur((r.last - res.start) / 3.6e6),
     };
     if (fem) { o.fem = clock(r.fem, md); o.femE = dur((r.fem - res.start) / 3.6e6); }
+    const rt = res.relay && res.relay.times[i];
+    if (res.relay) { o.rel = rt ? clock(rt, md) : ""; o.relE = rt ? dur((rt - res.start) / 3.6e6) : ""; }
     o.bh = r.bhMs ? clock(r.bhMs, md) : "";
     o.gps = fmtGps(ptGps(ctx, i));
     o.chrono = isChrono(ctx, i) ? "Oui" : "";
@@ -645,6 +684,7 @@ function renderAll() {
     ["Point haut", Math.round(maxAlt) + " m"], ["Km-effort", Math.round(res.kme)],
     ["Tête · " + o.idx, dur(res.leadH), "lead", !noRecal && res.refK && Math.abs(res.refK - 1) > 0.001 ? `recalé ${res.refK > 1 ? "+" : ""}${Math.round((res.refK - 1) * 100)} %` + (res.maqLead && !o.ref ? ` · Maquisards ${res.maqLead}` : "") : ""],
     ...(fem ? [["1re femme · " + o.idxF, dur(res.femH), "fem"]] : []),
+    ...(res.relay ? [["Relais · " + (res.relay.legs.length) + " relayeurs", dur(res.relay.totalH), "rel", res.relay.missing.length ? "introuvable : " + esc(res.relay.missing.join(", ")) : "1re équipe, cote " + o.idx]] : []),
     ["Dernier finisher", dur(res.lastH), "last", [!noRecal && res.lastK && Math.abs(res.lastK - 1) > 0.001 ? `recalé ${res.lastK > 1 ? "+" : "−"}${Math.abs(Math.round((res.lastK - 1) * 100))} % · ${res.lastNote || "Maquisards " + res.maq}` : "", Math.abs(res.lastH - res.lastModelH) > 0.01 ? `sans BH : ${dur(res.lastModelH)}` : ""].filter(Boolean).join(" · ")],
   ].map(([l, v, k, note]) => `<div class="stat ${k || ""}"><span>${l}</span><b>${v}</b>${note ? `<small>${note}</small>` : ""}</div>`).join("");
 
@@ -659,16 +699,18 @@ function renderAll() {
   const spd = (km, ms) => (ms > 0 && km > 0 ? (km / (ms / 3.6e6)).toFixed(1) : "");
   const secSpd = (i, k) => (i ? spd(res.rows[i].dkm, res.rows[i][k] - res.rows[i - 1][k]) : "");
   const totKm = res.rows[res.rows.length - 1].km;
-  let h = `<thead><tr><th colspan="4"></th><th colspan="3" class="grp">Section</th><th colspan="2" class="grp">Cumul</th><th class="grp g-lead" colspan="3">Tête de course</th>${fem ? `<th class="grp g-fem" colspan="3">1re femme</th>` : ""}<th class="grp g-last" colspan="3">Dernier coureur</th><th class="grp g-bh">BH</th><th class="grp" colspan="2">Pointage</th></tr>
-  <tr><th class="l">N°</th><th class="l">Point</th><th>Alt.</th><th>Km</th><th>Km</th><th>D+</th><th>D-</th><th>D+</th><th>D-</th><th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th>${fem ? `<th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th>` : ""}<th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th><th>Saisie</th><th class="l" title="Latitude, longitude (clic : ouvrir la carte)">GPS approximatif</th><th title="Point de chronométrage">Chrono</th></tr></thead><tbody>`;
+  const rel = !!res.relay, relSet = new Set(rel ? res.relay.rows : []);
+  const relSpd = (i) => { const t = rel && res.relay.times; return i && t[i] && t[i - 1] ? spd(res.rows[i].dkm, t[i] - t[i - 1]) : ""; };
+  let h = `<thead><tr><th colspan="4"></th><th colspan="3" class="grp">Section</th><th colspan="2" class="grp">Cumul</th><th class="grp g-lead" colspan="3">Tête de course</th>${fem ? `<th class="grp g-fem" colspan="3">1re femme</th>` : ""}${rel ? `<th class="grp g-rel" colspan="3" title="1re équipe de relais : chaque relayeur part frais sur sa portion">Relais</th>` : ""}<th class="grp g-last" colspan="3">Dernier coureur</th><th class="grp g-bh">BH</th><th class="grp" colspan="2">Pointage</th></tr>
+  <tr><th class="l">N°</th><th class="l">Point</th><th>Alt.</th><th>Km</th><th>Km</th><th>D+</th><th>D-</th><th>D+</th><th>D-</th><th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th>${fem ? `<th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th>` : ""}${rel ? `<th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th>` : ""}<th>Heure</th><th>Temps</th><th title="Vitesse moyenne sur la section (km/h)">Vit.</th><th>Saisie</th><th class="l" title="Latitude, longitude (clic : ouvrir la carte)">GPS approximatif</th><th title="Point de chronométrage">Chrono</th></tr></thead><tbody>`;
   R.forEach((o, i) => {
     const r = res.rows[i];
-    const tag = o.type ? ` <span class="tag ${r.type}">${o.type}</span>` : "";
+    const tag = (o.type ? ` <span class="tag ${r.type}">${o.type}</span>` : "") + (relSet.has(i) ? ` <span class="tag relais" title="Passage de relais">Relais</span>` : "");
     h += `<tr class="${i === R.length - 1 ? "end" : ""}"><td class="l num">${o.n}</td><td class="l name">${esc(o.name)}${tag}</td><td class="num">${o.alt}</td><td class="num">${o.km}</td><td class="num">${o.dkm}</td><td class="num">${o.dup}</td><td class="num">${o.ddown}</td><td class="num">${o.up}</td><td class="num">${o.down}</td>
-    <td class="lead">${o.lead}</td><td class="num">${o.leadE}</td><td class="num">${secSpd(i, "lead")}</td>${fem ? `<td class="fem">${o.fem}</td><td class="num">${o.femE}</td><td class="num">${secSpd(i, "fem")}</td>` : ""}<td class="last${r.bind ? " bind" : ""}" title="${r.bind ? "Recalé sur la barrière horaire" : ""}">${o.last}</td><td class="num">${o.lastE}</td><td class="num">${secSpd(i, "last")}</td><td class="bhcell">${i ? `<input ${VIEWER ? "readonly tabindex=\"-1\" " : ""}class="bhin${r.bhBad ? " bad" : ""}${r.bhEarly ? " early" : ""}" data-row="${i}" value="${esc(r.bhBad ? r.bhTxt : o.bh)}" placeholder="—" aria-label="Barrière horaire ${esc(o.name)}" title="${r.bhEarly ? "Cette barrière tombe avant le passage de la tête" : ""}">` : ""}</td>${gpsCells(i, o.name)}</tr>`;
+    <td class="lead">${o.lead}</td><td class="num">${o.leadE}</td><td class="num">${secSpd(i, "lead")}</td>${fem ? `<td class="fem">${o.fem}</td><td class="num">${o.femE}</td><td class="num">${secSpd(i, "fem")}</td>` : ""}${rel ? `<td class="rel">${o.rel}</td><td class="num">${o.relE}</td><td class="num">${relSpd(i)}</td>` : ""}<td class="last${r.bind ? " bind" : ""}" title="${r.bind ? "Recalé sur la barrière horaire" : ""}">${o.last}</td><td class="num">${o.lastE}</td><td class="num">${secSpd(i, "last")}</td><td class="bhcell">${i ? `<input ${VIEWER ? "readonly tabindex=\"-1\" " : ""}class="bhin${r.bhBad ? " bad" : ""}${r.bhEarly ? " early" : ""}" data-row="${i}" value="${esc(r.bhBad ? r.bhTxt : o.bh)}" placeholder="—" aria-label="Barrière horaire ${esc(o.name)}" title="${r.bhEarly ? "Cette barrière tombe avant le passage de la tête" : ""}">` : ""}</td>${gpsCells(i, o.name)}</tr>`;
   });
   const gl = (cls, H) => `<td class="${cls}">Moyenne</td><td class="num">${dur(H)}</td><td class="num"><b>${spd(totKm, H * 3.6e6)}</b></td>`;
-  h += `</tbody><tfoot><tr class="avg"><td class="l" colspan="9">Vitesse moyenne globale (km/h)</td>${gl("lead", res.leadH)}${fem ? gl("fem", res.femH) : ""}${gl("last", res.lastH)}<td></td><td colspan="2"></td></tr></tfoot>`;
+  h += `</tbody><tfoot><tr class="avg"><td class="l" colspan="9">Vitesse moyenne globale (km/h)</td>${gl("lead", res.leadH)}${fem ? gl("fem", res.femH) : ""}${rel ? gl("rel", res.relay.totalH) : ""}${gl("last", res.lastH)}<td></td><td colspan="2"></td></tr></tfoot>`;
   $("tbl").innerHTML = h;
   drawProfile($("prof"), S);
 }
@@ -756,6 +798,7 @@ function exportCols(ctx) {
   const fem = ctx.res.femH != null, bh = hasBH(ctx);
   const cols = [["N°", "n"], ["Point", "name"], ["Type", "type"], ["Alt.", "alt"], ["Km", "km"], ["Δ km", "dkm"], ["Δ D+", "dup"], ["Δ D-", "ddown"], ["D+ cumul", "up"], ["D- cumul", "down"], ["Tête", "lead"], ["Tps tête", "leadE"]];
   if (fem) cols.push(["1re femme", "fem"], ["Tps femme", "femE"]);
+  if (ctx.res.relay) cols.push(["Relais", "rel"], ["Tps relais", "relE"]);
   cols.push(["Dernier", "last"], ["Tps dernier", "lastE"]);
   if (bh) cols.push(["BH", "bh"]);
   cols.push(["GPS approximatif", "gps"], ["Chrono", "chrono"]);
@@ -800,8 +843,9 @@ $("bPdf").onclick = async () => {
         if (k === "lead") d.cell.styles.textColor = [29, 108, 136];
         if (k === "fem") d.cell.styles.textColor = [168, 51, 106];
         if (k === "last") d.cell.styles.textColor = [148, 101, 16];
+        if (k === "rel") d.cell.styles.textColor = [60, 138, 63];
         if (k === "bh") d.cell.styles.textColor = accent;
-        if (["lead", "fem", "last", "bh"].includes(k)) d.cell.styles.fontStyle = "bold";
+        if (["lead", "fem", "rel", "last", "bh"].includes(k)) d.cell.styles.fontStyle = "bold";
       },
     });
   });
@@ -838,7 +882,7 @@ function zip(files) {
 }
 function xe(s) { return String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch])); }
 function buildDocx(ctxs) {
-  const colorOf = { lead: "1D6C88", fem: "A8336A", last: "946510", bh: "E1502A" };
+  const colorOf = { lead: "1D6C88", fem: "A8336A", rel: "3C8A3F", last: "946510", bh: "E1502A" };
   const run = (t, o = {}) => `<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/>${o.b ? "<w:b/>" : ""}${o.color ? `<w:color w:val="${o.color}"/>` : ""}<w:sz w:val="${o.sz || 16}"/></w:rPr><w:t xml:space="preserve">${xe(t)}</w:t></w:r>`;
   const cell = (t, o = {}) => `<w:tc><w:tcPr>${o.fill ? `<w:shd w:val="clear" w:color="auto" w:fill="${o.fill}"/>` : ""}<w:tcMar><w:top w:w="30" w:type="dxa"/><w:bottom w:w="30" w:type="dxa"/></w:tcMar></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0"/><w:jc w:val="${o.left ? "left" : "right"}"/></w:pPr>${run(t, o)}</w:p></w:tc>`;
   const b = "single", bc = "D6DDD8";
