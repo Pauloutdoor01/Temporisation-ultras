@@ -266,6 +266,34 @@ const TM = (() => {
     return { refK, lastK, leadCurve: lead.curve, lastCurve: last.curve, rows, kme, start, leadH: (lead[lead.length - 1] - start) / 3.6e6, lastH: (last[last.length - 1] - start) / 3.6e6, femH: fem ? (fem[fem.length - 1] - start) / 3.6e6 : null };
   }
 
+  /* --- Relais : chaque relayeur part frais sur sa portion ---
+     Le temps de chaque portion vient de la loi appliquée à la portion seule (sa distance, son D+, son point haut),
+     avec la cote de la tête : pas d'usure d'un 165 km, seulement la fatigue propre à la portion (simulée depuis 0).
+     rows : lignes rendues par compute ; hands : km des passages de relais ; opt : { startMs, idx, tech, refK }. */
+  function relay(c, rows, hands, opt) {
+    const total = c.km[c.km.length - 1];
+    const bounds = [0, ...[...new Set(hands)].filter((k) => k > 0.05 && k < total - 0.05).sort((a, b) => a - b), total];
+    const out = rows.map(() => null), legs = [];
+    out[0] = opt.startMs;
+    let t = opt.startMs;
+    for (let L = 0; L < bounds.length - 1; L++) {
+      const a = bounds[L], b = bounds[L + 1], i0 = idxAtKm(c, a), i1 = idxAtKm(c, b);
+      if (i1 - i0 < 2) continue;
+      const sl = (arr, base) => arr.slice(i0, i1 + 1).map((v) => v - base);
+      const sub = { km: sl(c.km, c.km[i0]), ele: c.ele.slice(i0, i1 + 1), lat: c.lat.slice(i0, i1 + 1), lon: c.lon.slice(i0, i1 + 1), up: sl(c.up, c.up[i0]), down: sl(c.down, c.down[i0]) };
+      sub.total = sub.km[sub.km.length - 1]; sub.dplus = sub.up[sub.up.length - 1];
+      const h = leaderHours(sub.total, Math.max(1, sub.dplus), Math.max(...sub.ele), opt.idx, opt.tech) * (opt.refK || 1);
+      const inner = [];
+      rows.forEach((r, i) => { if (r.km > a + 1e-6 && r.km < b - 1e-6) inner.push({ i, km: r.km - c.km[i0], type: r.type }); });
+      const t0 = t, sim = simulate(sub, [{ km: 0, type: "passage" }, ...inner, { km: sub.total, type: "passage" }], h, PROFILES.tete, t);
+      inner.forEach((p, j) => { out[p.i] = sim[j + 1]; });
+      t = sim[sim.length - 1];
+      rows.forEach((r, i) => { if (i && Math.abs(r.km - b) < 1e-6) out[i] = t; });
+      legs.push({ from: a, to: b, km: sub.total, dp: sub.dplus, h: (t - t0) / 3.6e6 });
+    }
+    return { times: out, legs, totalH: (t - opt.startMs) / 3.6e6 };
+  }
+
   /* applique un D+ officiel : met à l'échelle les dénivelés sans toucher aux distances */
   /* applique les valeurs officielles : D+ et D- recalent le dénivelé (montées et descentes séparément),
      la distance officielle recale les kilomètres de la trace. Les points saisis aux km officiels tombent alors au bon endroit. */
@@ -295,5 +323,5 @@ const TM = (() => {
     return { ...c, km: c.km.map((k) => k * f), total: officialKm, kmFactor: f };
   }
 
-  return { scaleDistance, makeNight, t945, parseGPX, buildCourse, snapWaypoints, compute, scaleElevation, idxAtKm, leaderHours, lastHours, lastRatio, lastTail, idxExp, hav, DEFAULTS, setParams, getParams };
+  return { relay, scaleDistance, makeNight, t945, parseGPX, buildCourse, snapWaypoints, compute, scaleElevation, idxAtKm, leaderHours, lastHours, lastRatio, lastTail, idxExp, hav, DEFAULTS, setParams, getParams };
 })();
