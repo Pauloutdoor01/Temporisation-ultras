@@ -306,10 +306,25 @@ async function tigerLastK() {
    Le format est reconnu par le nom de l'événement + du format et sa distance. */
 const RELAY_PRESETS = [
   { name: "Trace des Maquisards 100", test: (t, km) => /maquisard/.test(t) && km > 80 && km < 130, hands: ["Maillat", "Cize", "Matafelon-Granges"] },
-  { name: "Western 165", test: (t, km) => /western/.test(t) && km > 130, hands: ["Ramatuelle", "Cavalaire-sur-Mer", "La Môle", "Val de Gilly", "La Garde-Freinet", "Le Plan-de-la-Tour", "Sainte-Maxime"] },
+  { name: "Western 165", test: (t, km) => /western/.test(t) && km > 130, hands: ["Ramatuelle", "Cavalaire-sur-Mer", "La Môle", "Val de Gilly", "La Garde-Freinet", "Le Plan-de-la-Tour", "Sainte-Maxime"], refH: 12 + 55 / 60, refYear: 2026 },
   { name: "Tiger Balm Ultra 01", test: (t, km) => /tiger\s*balm/.test(t) && (/ultra\s*0?1\b/.test(t) || km > 130), hands: ["Lélex montée", "Forens", "Menthières", "Saint-Germain-de-Joux", "Nantua", "Dinoplagne", "Giron"] },
-  { name: "Ultra des 3 Vallées", test: (t, km) => /(3|trois)\s*vall/.test(t) && km > 130, hands: ["Brides-les-Bains", "Méribel-Mottaret", "Val Thorens", "Orelle", "Les Menuires", "Saint-Martin-de-Belleville", "Saint-Jean-de-Belleville"] },
+  { name: "Ultra des 3 Vallées", test: (t, km) => /(3|trois)\s*vall/.test(t) && km > 130, hands: ["Brides-les-Bains", "Méribel-Mottaret", "Val Thorens", "Orelle", "Les Menuires", "Saint-Martin-de-Belleville", "Saint-Jean-de-Belleville"], refH: 22 + 20 / 60, refYear: 2026 },
 ];
+/* Recalage des relais sur le temps réel de la 1re équipe (refH) : les portions sont toutes ralenties du même facteur.
+   Sans référence (Tiger Balm, Maquisards), on applique le facteur moyen des courses de référence déjà calculées. */
+const RELAY_K_DEFAULT = 1.3;
+function relayK(P, modelH) {
+  let store = {};
+  try { store = JSON.parse(localStorage.getItem("relayK") || "{}") || {}; } catch (e) {}
+  if (P.refH && modelH > 0) {
+    const k = P.refH / modelH;
+    if (store[P.name] !== k) { store[P.name] = k; try { localStorage.setItem("relayK", JSON.stringify(store)); } catch (e) {} }
+    return { k, note: `calé sur ${dur(P.refH)} (1re équipe ${P.refYear})` };
+  }
+  const ks = RELAY_PRESETS.filter((p) => p.refH && store[p.name] > 0).map((p) => store[p.name]);
+  const k = ks.length ? ks.reduce((a, b) => a + b, 0) / ks.length : RELAY_K_DEFAULT;
+  return { k, note: "ralenti comme les relais de référence (pas de temps réel)" };
+}
 const REL_STOP = new Set(["saint", "sainte", "st", "ste", "montee", "descente", "le", "la", "les", "de", "des", "du", "sur", "en", "l", "d"]);
 const relWords = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim().replace(/\bst\b/g, "saint").replace(/\bste\b/g, "sainte").split(" ").filter(Boolean);
 // lignes du tableau des passages de relais, dans l'ordre du parcours ; noms introuvables à part
@@ -330,7 +345,7 @@ function relayHands(F, course, rows) {
     }
     if (at < 0) missing.push(h); else { found.push(at); from = at + 1; }
   });
-  return { preset: P.name, rows: found, missing };
+  return { preset: P.name, P, rows: found, missing };
 }
 const rawCache = new Map(); // trackId -> course rééchantillonnée
 async function computeFormat(F) {
@@ -355,7 +370,14 @@ async function computeFormat(F) {
     const rh = relayHands(F, course, ctx.res.rows);
     if (rh && rh.rows.length) {
       const rl = TM.relay(course, ctx.res.rows, rh.rows.map((i) => ctx.res.rows[i].km), { startMs: opts.startMs, idx: opts.idx, tech: opts.tech, refK: ctx.res.refK });
-      ctx.res.relay = { ...rl, preset: rh.preset, rows: rh.rows, missing: rh.missing };
+      // recalage : on garde la répartition entre portions, mais le total colle au temps réel de la 1re équipe
+      const { k, note } = relayK(rh.P, rl.totalH), s0 = opts.startMs;
+      if (k > 0 && isFinite(k)) {
+        rl.times = rl.times.map((t) => (t == null ? t : s0 + (t - s0) * k));
+        rl.legs = rl.legs.map((l) => ({ ...l, h: l.h * k }));
+        rl.totalH *= k;
+      }
+      ctx.res.relay = { ...rl, preset: rh.preset, rows: rh.rows, missing: rh.missing, note };
     }
   } catch (e) { console.warn("relais", e); }
   return ctx;
@@ -684,7 +706,7 @@ function renderAll() {
     ["Point haut", Math.round(maxAlt) + " m"], ["Km-effort", Math.round(res.kme)],
     ["Tête · " + o.idx, dur(res.leadH), "lead", !noRecal && res.refK && Math.abs(res.refK - 1) > 0.001 ? `recalé ${res.refK > 1 ? "+" : ""}${Math.round((res.refK - 1) * 100)} %` + (res.maqLead && !o.ref ? ` · Maquisards ${res.maqLead}` : "") : ""],
     ...(fem ? [["1re femme · " + o.idxF, dur(res.femH), "fem"]] : []),
-    ...(res.relay ? [["Relais · " + (res.relay.legs.length) + " relayeurs", dur(res.relay.totalH), "rel", res.relay.missing.length ? "introuvable : " + esc(res.relay.missing.join(", ")) : "1re équipe, cote " + o.idx]] : []),
+    ...(res.relay ? [["Relais · " + (res.relay.legs.length) + " relayeurs", dur(res.relay.totalH), "rel", res.relay.missing.length ? "introuvable : " + esc(res.relay.missing.join(", ")) : "1re équipe, " + esc(res.relay.note || "cote " + o.idx)]] : []),
     ["Dernier finisher", dur(res.lastH), "last", [!noRecal && res.lastK && Math.abs(res.lastK - 1) > 0.001 ? `recalé ${res.lastK > 1 ? "+" : "−"}${Math.abs(Math.round((res.lastK - 1) * 100))} % · ${res.lastNote || "Maquisards " + res.maq}` : "", Math.abs(res.lastH - res.lastModelH) > 0.01 ? `sans BH : ${dur(res.lastModelH)}` : ""].filter(Boolean).join(" · ")],
   ].map(([l, v, k, note]) => `<div class="stat ${k || ""}"><span>${l}</span><b>${v}</b>${note ? `<small>${note}</small>` : ""}</div>`).join("");
 
