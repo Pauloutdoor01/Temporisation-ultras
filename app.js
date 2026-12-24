@@ -1624,17 +1624,13 @@ async function chronoPoints() {
     rows.forEach((r, i) => {
       if (!isChrono(ctx, i)) return;
       const n = chNorm(r.name), g = ptGps(ctx, i);
-      // GPS sûr : saisi à la main, waypoint du GPX, ou départ/arrivée (bouts de la trace) ; sinon simple estimation par le km
-      const sure = !!(g && (g.manual || g.wpt || i === 0 || i === rows.length - 1));
-      // même nom = même point de chrono : toujours pour deux passages du même format (boucle),
-      // sinon s'ils sont proches (< 500 m avec deux GPS sûrs, < 3 km si l'un n'est qu'estimé)
-      let G = groups.find((x) => x.norm === n && (x.fids.has(ctx.F.id) || !x.gps || !g || TM.hav(x.gps, g) < (x.sure && sure ? 0.5 : 3)));
+      // même nom et même endroit (< 500 m) = même point de chrono
+      let G = groups.find((x) => x.norm === n && (!x.gps || !g || TM.hav(x.gps, g) < 0.5));
       if (!G) {
         const twin = groups.some((x) => x.norm === n);
-        G = { norm: n, key: twin ? n + "|" + ctx.F.id : n, name: twin ? `${r.name} (${label})` : r.name, gps: g, sure, fids: new Set(), fmts: [], first: Infinity, last: -Infinity };
+        G = { norm: n, key: twin ? n + "|" + ctx.F.id : n, name: twin ? `${r.name} (${label})` : r.name, gps: g, fmts: [], first: Infinity, last: -Infinity };
         groups.push(G);
-      } else if (g && sure && !G.sure) { G.gps = g; G.sure = true; }
-      G.fids.add(ctx.F.id);
+      }
       const fa = firstAt(ctx, i);
       G.fmts.push({ label, km: r.km, lead: fa.ms, rel: fa.rel, last: r.last, bh: r.bhMs });
       if (fa.ms < G.first) G.firstRel = fa.rel; else if (fa.ms === G.first) G.firstRel = G.firstRel || fa.rel;
