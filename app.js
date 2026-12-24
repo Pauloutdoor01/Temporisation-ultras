@@ -307,19 +307,25 @@ async function tigerLastK() {
 const RELAY_PRESETS = [
   { name: "Trace des Maquisards 100", test: (t, km) => /maquisard/.test(t) && km > 80 && km < 130, hands: ["Maillat", "Cize", "Matafelon-Granges"] },
   { name: "Western 165", test: (t, km) => /western/.test(t) && km > 130, hands: ["Ramatuelle", "Cavalaire-sur-Mer", "La Môle", "Val de Gilly", "La Garde-Freinet", "Le Plan-de-la-Tour", "Sainte-Maxime"], refH: 12 + 55 / 60, refYear: 2026 },
-  { name: "Tiger Balm Ultra 01", test: (t, km) => /tiger\s*balm/.test(t) && (/ultra\s*0?1\b/.test(t) || km > 130), hands: ["Lélex montée", "Forens", "Menthières", "Saint-Germain-de-Joux", "Nantua", "Dinoplagne", "Giron"] },
+  { name: "Tiger Balm Ultra 01", test: (t, km) => /tiger\s*balm/.test(t) && (/ultra\s*0?1\b/.test(t) || km > 130), hands: ["Lélex montée", "Forens", "Menthières", "Saint-Germain-de-Joux", "Nantua", "Dinoplagne", "Giron"], refH: 18 + 24 / 60, refYear: 2025, refKm: 172, refDplus: 8500 },
   { name: "Ultra des 3 Vallées", test: (t, km) => /(3|trois)\s*vall/.test(t) && km > 130, hands: ["Brides-les-Bains", "Méribel-Mottaret", "Val Thorens", "Orelle", "Les Menuires", "Saint-Martin-de-Belleville", "Saint-Jean-de-Belleville"], refH: 22 + 20 / 60, refYear: 2026 },
 ];
 /* Recalage des relais sur le temps réel de la 1re équipe (refH) : les portions sont toutes ralenties du même facteur.
-   Sans référence (Tiger Balm, Maquisards), on applique le facteur moyen des courses de référence déjà calculées. */
+   Sans référence (Maquisards), on applique le facteur moyen des courses de référence déjà calculées. */
 const RELAY_K_DEFAULT = 1.3;
-function relayK(P, modelH) {
+function relayK(P, modelH, course) {
   let store = {};
   try { store = JSON.parse(localStorage.getItem("relayK") || "{}") || {}; } catch (e) {}
   if (P.refH && modelH > 0) {
-    const k = P.refH / modelH;
+    // référence mesurée sur un parcours connu (refKm / refDplus) : on la ramène au parcours actuel en km-effort (km + D+/100)
+    let target = P.refH, extra = "";
+    if (P.refKm && course && course.total > 0) {
+      const ke = (course.total + (+course.dplus || 0) / 100) / (P.refKm + (P.refDplus || 0) / 100);
+      if (ke > 0.7 && ke < 1.4) { target = P.refH * ke; if (Math.abs(ke - 1) > 0.005) extra = `, ramené au parcours actuel depuis ${P.refKm} km / ${P.refDplus} m D+`; }
+    }
+    const k = target / modelH;
     if (store[P.name] !== k) { store[P.name] = k; try { localStorage.setItem("relayK", JSON.stringify(store)); } catch (e) {} }
-    return { k, note: `calé sur ${dur(P.refH)} (1re équipe ${P.refYear})` };
+    return { k, note: `calé sur ${dur(P.refH)} (1re équipe ${P.refYear}${extra})` };
   }
   const ks = RELAY_PRESETS.filter((p) => p.refH && store[p.name] > 0).map((p) => store[p.name]);
   const k = ks.length ? ks.reduce((a, b) => a + b, 0) / ks.length : RELAY_K_DEFAULT;
@@ -371,7 +377,7 @@ async function computeFormat(F) {
     if (rh && rh.rows.length) {
       const rl = TM.relay(course, ctx.res.rows, rh.rows.map((i) => ctx.res.rows[i].km), { startMs: opts.startMs, idx: opts.idx, tech: opts.tech, refK: ctx.res.refK });
       // recalage : on garde la répartition entre portions, mais le total colle au temps réel de la 1re équipe
-      const { k, note } = relayK(rh.P, rl.totalH), s0 = opts.startMs;
+      const { k, note } = relayK(rh.P, rl.totalH, course), s0 = opts.startMs;
       if (k > 0 && isFinite(k)) {
         rl.times = rl.times.map((t) => (t == null ? t : s0 + (t - s0) * k));
         rl.legs = rl.legs.map((l) => ({ ...l, h: l.h * k }));
